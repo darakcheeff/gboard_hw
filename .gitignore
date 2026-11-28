@@ -2,6 +2,7 @@
 *.apk
 *.apks
 *.aab
+*.idsig
 *.keystore
 *.jks
 
