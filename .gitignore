@@ -1,0 +1,16 @@
+# Исходные и собранные APK (большие бинарные файлы)
+*.apk
+*.apks
+*.aab
+*.keystore
+*.jks
+
+# Временные папки сборки и декомпиляции
+build/
+dist/
+decompiled/
+out/
+tmp/
+.gradle/
+.idea/
+*.log
