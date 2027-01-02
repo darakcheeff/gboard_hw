@@ -4,6 +4,8 @@ import android.content.Context;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 import com.k2fsa.sherpa.onnx.FeatureConfig;
 import com.k2fsa.sherpa.onnx.OfflineModelConfig;
@@ -27,6 +29,31 @@ public final class GigaAmEngine implements CustomSpeechEngine {
     private static final Object MODEL_LOCK = new Object();
     private static OfflineRecognizer cachedRecognizer;
     private static String cachedModelPath;
+    private static final long IDLE_UNLOAD_MS = 120_000L; // auto-free ~350MB RAM after 2 min idle
+    private static final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private static final Runnable unloadRunnable = new Runnable() {
+        @Override
+        public void run() {
+            unloadNow();
+        }
+    };
+
+    public static void unloadNow() {
+        mainHandler.removeCallbacks(unloadRunnable);
+        synchronized (MODEL_LOCK) {
+            if (cachedRecognizer != null) {
+                Log.i(TAG, "Unloading GigaAM-v3 from RAM");
+                try { cachedRecognizer.release(); } catch (Throwable ignored) {}
+                cachedRecognizer = null;
+                cachedModelPath = null;
+            }
+        }
+    }
+
+    private static void scheduleIdleUnload() {
+        mainHandler.removeCallbacks(unloadRunnable);
+        mainHandler.postDelayed(unloadRunnable, IDLE_UNLOAD_MS);
+    }
 
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean listening = new AtomicBoolean(false);
@@ -34,6 +61,7 @@ public final class GigaAmEngine implements CustomSpeechEngine {
     private volatile Thread workerThread;
 
     private static OfflineRecognizer getOrLoadRecognizer(File modelFile, File tokensFile) {
+        mainHandler.removeCallbacks(unloadRunnable);
         synchronized (MODEL_LOCK) {
             String path = modelFile.getAbsolutePath();
             if (cachedRecognizer != null && path.equals(cachedModelPath)) {
@@ -199,6 +227,7 @@ public final class GigaAmEngine implements CustomSpeechEngine {
             if (vad != null) {
                 try { vad.release(); } catch (Throwable ignored) {}
             }
+            scheduleIdleUnload();
             if (running.compareAndSet(true, false)) {
                 cb.onStopRecognition();
             }

@@ -9,6 +9,8 @@ import android.view.View;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -16,42 +18,38 @@ import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.zip.GZIPInputStream;
 
 public final class ModelsSettingsActivity extends Activity {
 
-    private static final String[] PRIMARY_IDS = {
-            ModelPrefs.ENGINE_NEWS3,
-            ModelPrefs.ENGINE_S3,
-            ModelPrefs.ENGINE_GEMINI_LIVE,
+    private static final String URL_GIGAAM_ONNX =
+            "https://huggingface.co/Smirnov75/GigaAM-v3-sherpa-onnx/resolve/main/gigaam_v3_e2e_ctc_int8.onnx";
+    private static final String URL_GIGAAM_TOKENS =
+            "https://huggingface.co/Smirnov75/GigaAM-v3-sherpa-onnx/resolve/main/gigaam_v3_e2e_ctc_tokens.txt";
+
+    private static final String[] LOCAL_IDS = {
             ModelPrefs.ENGINE_TINYASR,
             ModelPrefs.ENGINE_GIGAAM
     };
-    private static final String[] PRIMARY_LABELS = {
-            "Google NewS3 (gRPC, облако)",
-            "Google S3 Classic (HTTP, облако)",
-            "Gemini Live (AI Studio, облако)",
-            "Telegram TinyASR (локально, офлайн)",
-            "Сбер GigaAM (локально, офлайн)"
+    private static final String[] LOCAL_LABELS = {
+            "Telegram TinyASR (встроенная, потоковая)",
+            "Сбер GigaAM v3 (локальная, высокая точность)"
     };
 
-    private static final String[] OFFLINE_IDS = {
-            ModelPrefs.ENGINE_TINYASR,
-            ModelPrefs.ENGINE_GIGAAM,
-            ModelPrefs.ENGINE_NONE
-    };
-    private static final String[] OFFLINE_LABELS = {
-            "Telegram TinyASR",
-            "Сбер GigaAM",
-            "Отключён"
-    };
-
+    private CheckBox cbGeminiLive;
     private EditText etApiKey;
     private EditText etBaseUrl;
     private Spinner spGeminiModels;
     private TextView tvGeminiStatus;
-    private TextView tvLocalStatus;
+    private TextView tvGigaStatus;
+    private Button btnGigaAction;
+    private volatile boolean downloadingGiga = false;
     private List<String> geminiModels = new ArrayList<>();
     private ArrayAdapter<String> geminiAdapter;
 
@@ -67,50 +65,69 @@ public final class ModelsSettingsActivity extends Activity {
         root.setPadding(pad, pad, pad, pad);
         scroll.addView(root);
 
-        // --- Primary Engine ---
-        root.addView(sectionHeader("Основной движок"));
-        Spinner spPrimary = new Spinner(this);
-        spPrimary.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, PRIMARY_LABELS));
-        String curPrimary = ModelPrefs.getPrimaryEngine(this);
-        for (int i = 0; i < PRIMARY_IDS.length; i++) {
-            if (PRIMARY_IDS[i].equals(curPrimary)) {
-                spPrimary.setSelection(i);
-                break;
-            }
-        }
-        spPrimary.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+        // --- Primary Local Model ---
+        root.addView(sectionHeader("Локальная модель (основная, офлайн)"));
+        Spinner spLocal = new Spinner(this);
+        spLocal.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, LOCAL_LABELS));
+        String curLocal = ModelPrefs.getLocalEngine(this);
+        spLocal.setSelection(ModelPrefs.ENGINE_GIGAAM.equals(curLocal) ? 1 : 0);
+        spLocal.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
-                ModelPrefs.setPrimaryEngine(ModelsSettingsActivity.this, PRIMARY_IDS[pos]);
+                String chosen = LOCAL_IDS[pos];
+                if (ModelPrefs.ENGINE_GIGAAM.equals(chosen) && !ModelPrefs.isGigaAmDownloaded(ModelsSettingsActivity.this)) {
+                    Toast.makeText(ModelsSettingsActivity.this,
+                            "Сначала скачайте Сбер GigaAM v3 ниже (пока будет использоваться TinyASR)",
+                            Toast.LENGTH_LONG).show();
+                }
+                ModelPrefs.setLocalEngine(ModelsSettingsActivity.this, chosen);
+                if (ModelPrefs.ENGINE_TINYASR.equals(chosen)) {
+                    GigaAmEngine.unloadNow();
+                } else {
+                    TinyAsrEngine.unloadNow();
+                }
             }
             @Override public void onNothingSelected(AdapterView<?> parent) {}
         });
-        root.addView(spPrimary);
+        root.addView(spLocal);
+        root.addView(label("Модели автоматически выгружаются из ОЗУ через 2 мин после диктовки."));
 
-        // --- Offline Fallback Engine ---
-        root.addView(sectionHeader("Резервный офлайн-движок (без интернета)"));
-        Spinner spOffline = new Spinner(this);
-        spOffline.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, OFFLINE_LABELS));
-        String curOffline = ModelPrefs.getOfflineEngine(this);
-        for (int i = 0; i < OFFLINE_IDS.length; i++) {
-            if (OFFLINE_IDS[i].equals(curOffline)) {
-                spOffline.setSelection(i);
-                break;
-            }
-        }
-        spOffline.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+        // --- Sber GigaAM v3 download manager ---
+        root.addView(sectionHeader("Сбер GigaAM v3 (дополнительная модель)"));
+        tvGigaStatus = label("");
+        root.addView(tvGigaStatus);
+
+        btnGigaAction = new Button(this);
+        btnGigaAction.setOnClickListener(new View.OnClickListener() {
             @Override
-            public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
-                ModelPrefs.setOfflineEngine(ModelsSettingsActivity.this, OFFLINE_IDS[pos]);
+            public void onClick(View v) {
+                if (downloadingGiga) return;
+                if (ModelPrefs.isGigaAmDownloaded(ModelsSettingsActivity.this)) {
+                    deleteGigaAm();
+                } else {
+                    downloadGigaAmAsync();
+                }
             }
-            @Override public void onNothingSelected(AdapterView<?> parent) {}
         });
-        root.addView(spOffline);
+        root.addView(btnGigaAction);
+        refreshGigaUi();
 
-        // --- Gemini Live section ---
-        root.addView(sectionHeader("Gemini Live (Google AI Studio)"));
+        // --- Optional Gemini Live ---
+        root.addView(sectionHeader("Gemini Live (облако, опционально)"));
 
-        root.addView(label("API-ключ AI Studio:"));
+        cbGeminiLive = new CheckBox(this);
+        cbGeminiLive.setText("Использовать Gemini Live при наличии интернета");
+        cbGeminiLive.setChecked(ModelPrefs.isUseGeminiLive(this));
+        cbGeminiLive.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                ModelPrefs.setUseGeminiLive(ModelsSettingsActivity.this, isChecked);
+            }
+        });
+        root.addView(cbGeminiLive);
+        root.addView(label("Если интернет отсутствует или ключ не задан, автоматически работает локальная модель."));
+
+        root.addView(label("API-ключ Google AI Studio:"));
         etApiKey = new EditText(this);
         etApiKey.setHint("AIzaSy...");
         etApiKey.setSingleLine(true);
@@ -161,23 +178,6 @@ public final class ModelsSettingsActivity extends Activity {
         });
         root.addView(spGeminiModels);
 
-        // --- Local Models Status ---
-        root.addView(sectionHeader("Локальные модели (файлы на устройстве)"));
-        tvLocalStatus = label("");
-        root.addView(tvLocalStatus);
-        refreshLocalStatus();
-
-        Button btnRefresh = new Button(this);
-        btnRefresh.setText("Обновить статус локальных файлов");
-        btnRefresh.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                refreshLocalStatus();
-                Toast.makeText(ModelsSettingsActivity.this, "Статус обновлён", Toast.LENGTH_SHORT).show();
-            }
-        });
-        root.addView(btnRefresh);
-
         setContentView(scroll);
     }
 
@@ -190,6 +190,129 @@ public final class ModelsSettingsActivity extends Activity {
     private void saveGeminiFields() {
         if (etApiKey != null) ModelPrefs.setGeminiApiKey(this, etApiKey.getText().toString());
         if (etBaseUrl != null) ModelPrefs.setGeminiBaseUrl(this, etBaseUrl.getText().toString());
+    }
+
+    private void refreshGigaUi() {
+        if (downloadingGiga) return;
+        if (ModelPrefs.isGigaAmDownloaded(this)) {
+            tvGigaStatus.setText("Статус: скачана и готова к работе (~307 МБ)");
+            btnGigaAction.setText("Удалить файлы Сбер GigaAM v3");
+            btnGigaAction.setEnabled(true);
+        } else {
+            tvGigaStatus.setText("Статус: не скачана (требуется ~307 МБ свободного места)");
+            btnGigaAction.setText("Скачать Сбер GigaAM v3 (~307 МБ)");
+            btnGigaAction.setEnabled(true);
+        }
+    }
+
+    private void deleteGigaAm() {
+        GigaAmEngine.unloadNow();
+        File dir = ModelPrefs.getModelDir(this, "gigaam");
+        File[] files = dir.listFiles();
+        if (files != null) {
+            for (File f : files) f.delete();
+        }
+        refreshGigaUi();
+        Toast.makeText(this, "Файлы GigaAM удалены", Toast.LENGTH_SHORT).show();
+    }
+
+    private void downloadGigaAmAsync() {
+        downloadingGiga = true;
+        btnGigaAction.setEnabled(false);
+        tvGigaStatus.setText("Подготовка к загрузке GigaAM v3...");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    File dir = ModelPrefs.getModelDir(ModelsSettingsActivity.this, "gigaam");
+                    // 1. Extract bundled silero_vad.onnx from APK assets
+                    File vadFile = new File(dir, "silero_vad.onnx");
+                    if (!vadFile.exists() || vadFile.length() < 500_000L) {
+                        File tmp = new File(dir, "silero_vad.onnx.tmp");
+                        try (InputStream raw = getAssets().open("tinyasr/silero_vad.onnx.gz");
+                             GZIPInputStream gz = new GZIPInputStream(raw);
+                             FileOutputStream fos = new FileOutputStream(tmp)) {
+                            byte[] buf = new byte[65536];
+                            int n;
+                            while ((n = gz.read(buf)) > 0) fos.write(buf, 0, n);
+                        }
+                        if (vadFile.exists()) vadFile.delete();
+                        tmp.renameTo(vadFile);
+                    }
+                    // 2. Download tokens.txt
+                    downloadFile(URL_GIGAAM_TOKENS, new File(dir, "tokens.txt"), "tokens.txt");
+                    // 3. Download gigaam_v3_e2e_ctc_int8.onnx
+                    downloadFile(URL_GIGAAM_ONNX, new File(dir, "gigaam_v3_e2e_ctc_int8.onnx"), "GigaAM v3");
+
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            downloadingGiga = false;
+                            refreshGigaUi();
+                            Toast.makeText(ModelsSettingsActivity.this, "Сбер GigaAM v3 загружена!", Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                } catch (final Throwable t) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            downloadingGiga = false;
+                            tvGigaStatus.setText("Ошибка загрузки: " + t.getMessage());
+                            btnGigaAction.setEnabled(true);
+                            btnGigaAction.setText("Повторить загрузку GigaAM v3");
+                        }
+                    });
+                }
+            }
+        }, "gbhw-gigaam-dl").start();
+    }
+
+    private void downloadFile(String urlStr, File dest, final String label) throws Exception {
+        File tmp = new File(dest.getParentFile(), dest.getName() + ".tmp");
+        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        conn.setInstanceFollowRedirects(true);
+        conn.setConnectTimeout(20000);
+        conn.setReadTimeout(30000);
+        int code = conn.getResponseCode();
+        if (code < 200 || code >= 300) {
+            conn.disconnect();
+            throw new RuntimeException("HTTP " + code + " for " + label);
+        }
+        final long total = conn.getContentLengthLong();
+        try (InputStream is = conn.getInputStream();
+             FileOutputStream fos = new FileOutputStream(tmp)) {
+            byte[] buf = new byte[65536];
+            long downloaded = 0;
+            long lastUi = 0;
+            int n;
+            while ((n = is.read(buf)) > 0) {
+                fos.write(buf, 0, n);
+                downloaded += n;
+                long now = System.currentTimeMillis();
+                if (now - lastUi > 300) {
+                    lastUi = now;
+                    final long dlMb = downloaded / (1024 * 1024);
+                    final long totMb = total > 0 ? (total / (1024 * 1024)) : 0;
+                    final int pct = total > 0 ? (int) ((downloaded * 100L) / total) : -1;
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (pct >= 0) {
+                                tvGigaStatus.setText("Загрузка " + label + ": " + pct + "% (" + dlMb + " / " + totMb + " МБ)");
+                            } else {
+                                tvGigaStatus.setText("Загрузка " + label + ": " + dlMb + " МБ...");
+                            }
+                        }
+                    });
+                }
+            }
+        } finally {
+            conn.disconnect();
+        }
+        if (dest.exists()) dest.delete();
+        if (!tmp.renameTo(dest)) {
+            throw new RuntimeException("Не удалось сохранить " + dest.getName());
+        }
     }
 
     private void fetchModelsAsync() {
@@ -225,27 +348,6 @@ public final class ModelsSettingsActivity extends Activity {
                 });
             }
         }).start();
-    }
-
-    private void refreshLocalStatus() {
-        File root = ModelPrefs.getModelsRootDir(this);
-        File tinyDir = ModelPrefs.getModelDir(this, "tinyasr");
-        File gigaDir = ModelPrefs.getModelDir(this, "gigaam");
-        StringBuilder sb = new StringBuilder();
-        sb.append("Папка хранения:\n").append(root.getAbsolutePath()).append("\n\n");
-        sb.append("• Telegram TinyASR: ").append(describeDir(tinyDir)).append("\n");
-        sb.append("• Сбер GigaAM: ").append(describeDir(gigaDir));
-        tvLocalStatus.setText(sb.toString());
-    }
-
-    private static String describeDir(File dir) {
-        File[] files = dir.listFiles();
-        if (files == null || files.length == 0) return "не загружена";
-        long total = 0;
-        for (File f : files) {
-            if (f.isFile()) total += f.length();
-        }
-        return "найдено файлов: " + files.length + " (" + (total / (1024 * 1024)) + " МБ)";
     }
 
     private TextView sectionHeader(String text) {

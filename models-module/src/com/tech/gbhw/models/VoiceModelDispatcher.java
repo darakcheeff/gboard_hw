@@ -23,27 +23,31 @@ public final class VoiceModelDispatcher {
     }
 
     public static String resolveActiveEngine(Context ctx) {
-        String primary = ModelPrefs.getPrimaryEngine(ctx);
-        if (ModelPrefs.isCloudEngine(primary) && !isNetworkConnected(ctx)) {
-            String offline = ModelPrefs.getOfflineEngine(ctx);
-            if (!ModelPrefs.ENGINE_NONE.equals(offline)) {
-                Log.i(TAG, "No network; falling back from " + primary + " to offline engine: " + offline);
-                return offline;
-            }
+        if (ModelPrefs.isUseGeminiLive(ctx)
+                && !ModelPrefs.getGeminiApiKey(ctx).isEmpty()
+                && isNetworkConnected(ctx)) {
+            Log.i(TAG, "Resolved active engine: gemini_live");
+            return ModelPrefs.ENGINE_GEMINI_LIVE;
         }
-        Log.i(TAG, "Resolved active engine: " + primary);
-        return primary;
+        String local = ModelPrefs.getLocalEngine(ctx);
+        if (ModelPrefs.ENGINE_GIGAAM.equals(local) && !ModelPrefs.isGigaAmDownloaded(ctx)) {
+            Log.i(TAG, "GigaAM not downloaded; falling back to built-in tinyasr");
+            return ModelPrefs.ENGINE_TINYASR;
+        }
+        Log.i(TAG, "Resolved active engine: " + local);
+        return local;
     }
 
+    // All voice recognition is now handled by our modular engines (S3 / NewS3 disabled).
     public static boolean shouldUseCustomEngine(Context ctx) {
-        return ModelPrefs.isCustomEngine(resolveActiveEngine(ctx));
+        return true;
     }
 
     public static boolean shouldUseNewS3(Context ctx) {
-        return ModelPrefs.ENGINE_NEWS3.equals(resolveActiveEngine(ctx));
+        return false;
     }
 
     public static boolean shouldUseClassicS3(Context ctx) {
-        return ModelPrefs.ENGINE_S3.equals(resolveActiveEngine(ctx));
+        return false;
     }
 }

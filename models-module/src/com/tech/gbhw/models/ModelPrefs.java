@@ -9,22 +9,19 @@ import java.util.List;
 public final class ModelPrefs {
     public static final String PREFS_NAME = "gbhw_voice_models";
 
-    public static final String ENGINE_NEWS3 = "news3";
-    public static final String ENGINE_S3 = "s3";
-    public static final String ENGINE_GEMINI_LIVE = "gemini_live";
     public static final String ENGINE_TINYASR = "tinyasr";
     public static final String ENGINE_GIGAAM = "gigaam";
-    public static final String ENGINE_NONE = "none";
+    public static final String ENGINE_GEMINI_LIVE = "gemini_live";
 
-    public static final String KEY_PRIMARY_ENGINE = "primary_engine";
-    public static final String KEY_OFFLINE_ENGINE = "offline_engine";
+    public static final String KEY_LOCAL_ENGINE = "local_engine";
+    public static final String KEY_USE_GEMINI_LIVE = "use_gemini_live";
     public static final String KEY_GEMINI_API_KEY = "gemini_api_key";
     public static final String KEY_GEMINI_BASE_URL = "gemini_base_url";
     public static final String KEY_GEMINI_MODEL = "gemini_model";
     public static final String KEY_GEMINI_MODELS_CACHE = "gemini_models_cache";
 
     public static final String DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com";
-    public static final String DEFAULT_GEMINI_MODEL = "models/gemini-2.0-flash-live-001";
+    public static final String DEFAULT_GEMINI_MODEL = "models/gemini-2.5-flash-native-audio-preview-09-2025";
 
     private ModelPrefs() {}
 
@@ -32,20 +29,21 @@ public final class ModelPrefs {
         return ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
     }
 
-    public static String getPrimaryEngine(Context ctx) {
-        return prefs(ctx).getString(KEY_PRIMARY_ENGINE, ENGINE_NEWS3);
+    public static String getLocalEngine(Context ctx) {
+        String val = prefs(ctx).getString(KEY_LOCAL_ENGINE, ENGINE_TINYASR);
+        return ENGINE_GIGAAM.equals(val) ? ENGINE_GIGAAM : ENGINE_TINYASR;
     }
 
-    public static void setPrimaryEngine(Context ctx, String engine) {
-        prefs(ctx).edit().putString(KEY_PRIMARY_ENGINE, engine).apply();
+    public static void setLocalEngine(Context ctx, String engine) {
+        prefs(ctx).edit().putString(KEY_LOCAL_ENGINE, engine).apply();
     }
 
-    public static String getOfflineEngine(Context ctx) {
-        return prefs(ctx).getString(KEY_OFFLINE_ENGINE, ENGINE_TINYASR);
+    public static boolean isUseGeminiLive(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_USE_GEMINI_LIVE, false);
     }
 
-    public static void setOfflineEngine(Context ctx, String engine) {
-        prefs(ctx).edit().putString(KEY_OFFLINE_ENGINE, engine).apply();
+    public static void setUseGeminiLive(Context ctx, boolean enabled) {
+        prefs(ctx).edit().putBoolean(KEY_USE_GEMINI_LIVE, enabled).apply();
     }
 
     public static String getGeminiApiKey(Context ctx) {
@@ -118,15 +116,13 @@ public final class ModelPrefs {
         return dir;
     }
 
-    public static boolean isCloudEngine(String engine) {
-        return ENGINE_NEWS3.equals(engine)
-                || ENGINE_S3.equals(engine)
-                || ENGINE_GEMINI_LIVE.equals(engine);
-    }
-
-    public static boolean isCustomEngine(String engine) {
-        return ENGINE_GEMINI_LIVE.equals(engine)
-                || ENGINE_TINYASR.equals(engine)
-                || ENGINE_GIGAAM.equals(engine);
+    public static boolean isGigaAmDownloaded(Context ctx) {
+        File dir = getModelDir(ctx, "gigaam");
+        File onnx = new File(dir, "gigaam_v3_e2e_ctc_int8.onnx");
+        File tokens = new File(dir, "tokens.txt");
+        File vad = new File(dir, "silero_vad.onnx");
+        return onnx.exists() && onnx.length() > 100_000_000L
+                && tokens.exists() && tokens.length() > 500
+                && vad.exists() && vad.length() > 500_000L;
     }
 }
